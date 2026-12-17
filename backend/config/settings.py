@@ -13,7 +13,16 @@ def required_env(name: str) -> str:
 
 
 SECRET_KEY = required_env("DJANGO_SECRET_KEY")
-DEBUG = os.getenv("DJANGO_DEBUG", "false").lower() == "true"
+APP_ENV = os.getenv("APP_ENV", "production").strip().lower()
+if APP_ENV not in {"production", "development"}:
+    raise RuntimeError("APP_ENV must be either production or development.")
+if APP_ENV == "production":
+    DEBUG = False
+else:
+    debug_value = required_env("DJANGO_DEBUG").strip().lower()
+    if debug_value not in {"true", "false"}:
+        raise RuntimeError("DJANGO_DEBUG must be true or false in development.")
+    DEBUG = debug_value == "true"
 ALLOWED_HOSTS = [
     host.strip()
     for host in os.getenv("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
@@ -31,6 +40,8 @@ SESSION_COOKIE_SAMESITE = "Lax"
 CSRF_COOKIE_HTTPONLY = True
 CSRF_COOKIE_SECURE = SECURE_COOKIES
 CSRF_COOKIE_SAMESITE = "Lax"
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+USE_X_FORWARDED_HOST = True
 
 INSTALLED_APPS = [
     "accounts",

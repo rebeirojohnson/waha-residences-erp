@@ -63,7 +63,8 @@ The API container automatically runs `python manage.py migrate --noinput` before
 | `POSTGRES_PORT` | PostgreSQL port, normally `5432` |
 | `POSTGRES_APPLICATION_NAME` | Connection identifier visible in PostgreSQL activity |
 | `DJANGO_SECRET_KEY` | Long random Django signing secret |
-| `DJANGO_DEBUG` | Keep `false` outside local debugging |
+| `APP_ENV` | `production` by default; accepts `production` or `development` |
+| `DJANGO_DEBUG` | Required as `true` or `false` only in development; ignored in production |
 | `DJANGO_ALLOWED_HOSTS` | Comma-separated request hostnames |
 | `DJANGO_CSRF_TRUSTED_ORIGINS` | Comma-separated HTTPS origins for deployment |
 | `DJANGO_SECURE_COOKIES` | Set `true` when the public endpoint uses HTTPS |
@@ -274,6 +275,57 @@ Before deployment:
 - Store `.env` outside source control with restricted permissions.
 - Change demo passwords or remove demo accounts.
 - Run migrations once as a deployment job before horizontally scaling the API.
+
+### Nginx Proxy Manager Deployment
+
+For `erp.greedandfear.in`, first point the domain's DNS `A` record to the server's public IP. Keep ports `80` and `443` open for Nginx Proxy Manager.
+
+Find the Docker network used by the Nginx Proxy Manager container:
+
+```bash
+docker inspect <npm-container-name> --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{"\n"}}{{end}}'
+```
+
+Set the returned network name and production Django values in `.env`:
+
+```env
+NPM_NETWORK=waha-erp-web
+APP_ENV=production
+DJANGO_ALLOWED_HOSTS=erp.greedandfear.in,localhost,127.0.0.1,api
+DJANGO_CSRF_TRUSTED_ORIGINS=https://erp.greedandfear.in
+DJANGO_SECURE_COOKIES=true
+DJANGO_DEBUG=false
+```
+
+Production always forces Django debug off, even if `DJANGO_DEBUG=true` is accidentally present. For local development, use `APP_ENV=development` and explicitly set `DJANGO_DEBUG=true` or `false`.
+
+Create the shared network once and attach the Nginx Proxy Manager container before starting the application:
+
+```bash
+docker network create waha-erp-web
+docker network connect waha-erp-web <npm-container-name>
+```
+
+If either command reports that the network or connection already exists, no change is needed. Set `NPM_NETWORK=waha-erp-web` in `.env`.
+
+Build and start with the proxy-network override:
+
+```bash
+docker compose -f compose.yaml -f compose.proxy.yaml up -d --build
+```
+
+Create a Proxy Host in Nginx Proxy Manager:
+
+| Setting | Value |
+|---|---|
+| Domain Names | `erp.greedandfear.in` |
+| Scheme | `http` |
+| Forward Hostname / IP | `waha-erp-web` |
+| Forward Port | `80` |
+| Block Common Exploits | Enabled |
+| Websockets Support | Optional; not required |
+
+On the SSL tab, request a new Let's Encrypt certificate, enable Force SSL and HTTP/2, and accept the Let's Encrypt terms. HSTS can be enabled after confirming HTTPS works.
 
 ## Prototype Scope
 

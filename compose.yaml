@@ -1,5 +1,6 @@
 services:
   api:
+    container_name: waha-erp-api
     build: ./backend
     environment:
       POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required}
@@ -9,7 +10,8 @@ services:
       POSTGRES_PORT: ${POSTGRES_PORT:-5432}
       POSTGRES_APPLICATION_NAME: ${POSTGRES_APPLICATION_NAME:-waha-residences-erp-backend}
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?DJANGO_SECRET_KEY is required}
-      DJANGO_DEBUG: ${DJANGO_DEBUG:-false}
+      APP_ENV: ${APP_ENV:-production}
+      DJANGO_DEBUG: ${DJANGO_DEBUG:-}
       DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1,api}
       DJANGO_CSRF_TRUSTED_ORIGINS: ${DJANGO_CSRF_TRUSTED_ORIGINS:-}
       DJANGO_SECURE_COOKIES: ${DJANGO_SECURE_COOKIES:-false}
@@ -28,6 +30,7 @@ services:
     restart: unless-stopped
 
   web:
+    container_name: waha-erp-web
     build: ./frontend
     depends_on:
       api:
