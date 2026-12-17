@@ -36,19 +36,25 @@ Prerequisites:
 
 1. Copy `.env.example` to `.env`.
 2. Replace every placeholder, including database, Django and demo password values.
-3. Build and start the application:
+3. Create the shared web-proxy network if it does not already exist:
+
+```bash
+docker network inspect waha-erp-web >/dev/null 2>&1 || docker network create waha-erp-web
+```
+
+4. Build and start the application:
 
 ```bash
 docker compose up -d --build
 ```
 
-4. Populate the repeatable demonstration dataset:
+5. Populate the repeatable demonstration dataset:
 
 ```bash
 docker compose run --rm --no-deps api python manage.py seed_demo --confirm
 ```
 
-5. Open `http://127.0.0.1:8080` and sign in with a demo username.
+6. Open `http://127.0.0.1:8080` and sign in with a demo username.
 
 The API container automatically runs `python manage.py migrate --noinput` before Gunicorn starts. The web container waits for the API and database health check.
 
@@ -308,10 +314,10 @@ docker network connect waha-erp-web <npm-container-name>
 
 If either command reports that the network or connection already exists, no change is needed. Set `NPM_NETWORK=waha-erp-web` in `.env`.
 
-Build and start with the proxy-network override:
+Build and start the application:
 
 ```bash
-docker compose -f compose.yaml -f compose.proxy.yaml up -d --build
+docker compose up -d --build
 ```
 
 Create a Proxy Host in Nginx Proxy Manager:

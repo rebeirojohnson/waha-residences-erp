@@ -37,9 +37,19 @@ services:
         condition: service_healthy
     ports:
       - "127.0.0.1:8080:80"
+    networks:
+      default:
+      proxy:
+        aliases:
+          - waha-erp-web
     healthcheck:
       test: ["CMD", "wget", "--quiet", "--spider", "http://127.0.0.1/healthz"]
       interval: 10s
       timeout: 5s
       retries: 3
     restart: unless-stopped
+
+networks:
+  proxy:
+    name: ${NPM_NETWORK:-waha-erp-web}
+    external: true
