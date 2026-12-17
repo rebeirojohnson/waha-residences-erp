@@ -38,6 +38,7 @@ INSTALLED_APPS = [
     "rentals",
     "finance",
     "maintenance",
+    "reporting",
     "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",

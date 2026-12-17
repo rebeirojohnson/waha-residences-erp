@@ -225,6 +225,11 @@ __marimo__/
 node_modules/
 frontend/dist/
 frontend/.vite/
+*.tsbuildinfo
 
 # Local environment
 .env
+
+# Local planning and assessment source material
+.kilo/
+*.pdf
