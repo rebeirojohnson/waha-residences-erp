@@ -51,5 +51,5 @@ services:
 
 networks:
   proxy:
-    name: ${NPM_NETWORK:-waha-erp-web}
+    name: ${NPM_NETWORK:-greednet}
     external: true

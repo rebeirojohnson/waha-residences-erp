@@ -39,7 +39,7 @@ Prerequisites:
 3. Create the shared web-proxy network if it does not already exist:
 
 ```bash
-docker network inspect waha-erp-web >/dev/null 2>&1 || docker network create waha-erp-web
+docker network inspect greednet >/dev/null 2>&1 || docker network create greednet
 ```
 
 4. Build and start the application:
@@ -295,7 +295,7 @@ docker inspect <npm-container-name> --format '{{range $name, $_ := .NetworkSetti
 Set the returned network name and production Django values in `.env`:
 
 ```env
-NPM_NETWORK=waha-erp-web
+NPM_NETWORK=greednet
 APP_ENV=production
 DJANGO_ALLOWED_HOSTS=erp.greedandfear.in,localhost,127.0.0.1,api
 DJANGO_CSRF_TRUSTED_ORIGINS=https://erp.greedandfear.in
@@ -308,11 +308,11 @@ Production always forces Django debug off, even if `DJANGO_DEBUG=true` is accide
 Create the shared network once and attach the Nginx Proxy Manager container before starting the application:
 
 ```bash
-docker network create waha-erp-web
-docker network connect waha-erp-web <npm-container-name>
+docker network create greednet
+docker network connect greednet <npm-container-name>
 ```
 
-If either command reports that the network or connection already exists, no change is needed. Set `NPM_NETWORK=waha-erp-web` in `.env`.
+If either command reports that the network or connection already exists, no change is needed. Set `NPM_NETWORK=greednet` in `.env`.
 
 Build and start the application:
 
