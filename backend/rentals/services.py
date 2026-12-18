@@ -1,4 +1,5 @@
 from django.db import IntegrityError, transaction
+from django.db.models import Exists, OuterRef, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -14,6 +15,15 @@ from .models import Agreement, AgreementRenewal, Tenant, TenantBuildingAssignmen
 def ensure_manager(actor):
     if actor.role != User.Role.MANAGER or not actor.is_active or actor.deleted_at is not None:
         raise PermissionDenied("Only an active manager can perform this operation.")
+
+
+def scoped_tenants(user):
+    tenants = Tenant.objects.all()
+    if user.role == User.Role.OWNER:
+        return tenants
+    history = TenantBuildingAssignment.all_objects.filter(tenant_id=OuterRef('pk'))
+    visible = history.filter(deleted_at__isnull=True, building__manager=user)
+    return tenants.filter(Exists(visible) | (Q(created_by=user) & ~Exists(history)))
 
 
 def tenant_snapshot(tenant):
@@ -55,9 +65,34 @@ def locked_managed_building(*, building_id, actor, require_active=True):
 
 
 @transaction.atomic
+def register_tenant(*, data, actor, request):
+    ensure_manager(actor)
+    try:
+        tenant = Tenant.objects.create(**data, created_by=actor, updated_by=actor)
+    except IntegrityError as error:
+        raise Conflict('This tenant identity is already registered.') from error
+    write_audit_log(
+        request=request, actor=actor, action=AuditLog.Action.CREATE,
+        table_name=Tenant._meta.db_table, record_id=tenant.id, after=tenant_snapshot(tenant),
+    )
+    return tenant
+
+
+def locked_tenant(tenant_id, actor):
+    tenant = get_object_or_404(scoped_tenants(actor).select_for_update(), pk=tenant_id)
+    # Recheck visibility after waiting for a concurrent assignment or transfer.
+    get_object_or_404(scoped_tenants(actor), pk=tenant.pk)
+    return tenant
+
+
+@transaction.atomic
 def assign_tenant_to_building(*, tenant_id, building_id, actor, request):
     building = locked_managed_building(building_id=building_id, actor=actor)
-    tenant = get_object_or_404(Tenant.objects.select_for_update(), pk=tenant_id)
+    tenant = locked_tenant(tenant_id, actor)
+    return start_assignment(tenant, building, actor, request)
+
+
+def start_assignment(tenant, building, actor, request):
     if TenantBuildingAssignment.objects.select_for_update().filter(
         tenant=tenant,
         ended_at__isnull=True,
@@ -94,12 +129,13 @@ def assign_tenant_to_building(*, tenant_id, building_id, actor, request):
 @transaction.atomic
 def exit_tenant_assignment(*, assignment_id, actor, request):
     ensure_manager(actor)
+    lookup = get_object_or_404(TenantBuildingAssignment.objects, pk=assignment_id, building__manager=actor)
+    building = locked_managed_building(building_id=lookup.building_id, actor=actor, require_active=False)
     assignment = get_object_or_404(
-        TenantBuildingAssignment.objects.select_for_update().select_related("building"),
+        TenantBuildingAssignment.objects.select_for_update(),
         pk=assignment_id,
-        building__manager=actor,
+        building=building,
     )
-    locked_managed_building(building_id=assignment.building_id, actor=actor, require_active=False)
     if assignment.ended_at is not None:
         raise Conflict("This building assignment has already ended.")
     if Agreement.objects.select_for_update().filter(
@@ -130,12 +166,10 @@ def exit_tenant_assignment(*, assignment_id, actor, request):
     return assignment
 
 
-@transaction.atomic
-def create_agreement(*, data, actor, request):
+def locked_room(room_id, actor):
     ensure_manager(actor)
     room_lookup = get_object_or_404(
-        Room.objects.select_related("building"),
-        pk=data["room_id"],
+        Room.objects, pk=room_id, building__manager=actor,
     )
     building = locked_managed_building(building_id=room_lookup.building_id, actor=actor)
     room = get_object_or_404(
@@ -154,18 +188,40 @@ def create_agreement(*, data, actor, request):
         ],
     ).exists():
         raise Conflict("This room is blocked by an open maintenance request.")
-    assignment = get_object_or_404(
-        TenantBuildingAssignment.objects.select_for_update().select_related("tenant"),
-        pk=data["tenant_assignment_id"],
-        building=building,
-        ended_at__isnull=True,
-    )
     if Agreement.objects.filter(
         room=room,
         status__in=[Agreement.Status.RESERVED, Agreement.Status.ACTIVE],
     ).exists():
         raise Conflict("This room is no longer available.")
+    return room
 
+
+@transaction.atomic
+def onboard(*, data, actor, request):
+    room = locked_room(data['room_id'], actor)
+    if 'tenant' in data:
+        tenant = register_tenant(data=data['tenant'], actor=actor, request=request)
+    else:
+        tenant = locked_tenant(data['tenant_id'], actor)
+    assignment = TenantBuildingAssignment.objects.select_for_update().filter(
+        tenant=tenant, building=room.building, ended_at__isnull=True,
+    ).first()
+    if not assignment:
+        assignment = start_assignment(tenant, room.building, actor, request)
+    return save_agreement(room, assignment, data, actor, request)
+
+
+@transaction.atomic
+def create_agreement(*, data, actor, request):
+    room = locked_room(data['room_id'], actor)
+    assignment = get_object_or_404(
+        TenantBuildingAssignment.objects.select_for_update(),
+        pk=data['tenant_assignment_id'], building=room.building, ended_at__isnull=True,
+    )
+    return save_agreement(room, assignment, data, actor, request)
+
+
+def save_agreement(room, assignment, data, actor, request):
     today = timezone.localdate()
     if data["start_date"] < today and data["action"] == "reserve":
         raise ValidationError({"start_date": "A reservation cannot start in the past."})
@@ -221,19 +277,20 @@ def create_agreement(*, data, actor, request):
 
 def locked_scoped_agreement(*, agreement_id, actor):
     ensure_manager(actor)
+    lookup = get_object_or_404(
+        Agreement.objects.select_related('room'), pk=agreement_id, room__building__manager=actor,
+    )
+    building = locked_managed_building(
+        building_id=lookup.room.building_id, actor=actor, require_active=False,
+    )
+    room = get_object_or_404(Room.objects.select_for_update(), pk=lookup.room_id, building=building)
     agreement = get_object_or_404(
         Agreement.objects.select_for_update().select_related(
             "room__building", "tenant_assignment"
         ),
         pk=agreement_id,
-        room__building__manager=actor,
+        room=room,
     )
-    locked_managed_building(
-        building_id=agreement.room.building_id,
-        actor=actor,
-        require_active=False,
-    )
-    Room.objects.select_for_update().get(pk=agreement.room_id)
     return agreement
 
 

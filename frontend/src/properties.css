@@ -1,0 +1,21 @@
+.properties .filters { flex-wrap: wrap; align-items: center; }
+.properties .filters > * { flex: 1 1 155px; min-width: 0; max-width: 100%; }
+.properties .filters > input[type="search"] { flex-basis: 220px; }
+.properties .filters > a { flex: 0 0 auto; background: transparent; }
+.properties article, .properties .form-grid, .repair-description { overflow-wrap: anywhere; min-width: 0; }
+.properties .property-card dl, .properties .maintenance-card dl { font-size: .85rem; grid-template-columns: minmax(0, 1fr); }
+.properties dt::first-letter { text-transform: uppercase; }
+.properties dt a, .properties .filters a, .properties h2 a { color: #285b49; text-underline-offset: 3px; }
+.properties footer, .properties .maintenance-card header { flex-wrap: wrap; gap: 10px; }
+.properties .room-grid footer { display: grid; justify-items: start; }
+.properties .room-grid button { padding: 0; text-align: left; font-size: .78rem; }
+.properties .maintenance-card footer a { margin: 0; }
+.repair-notice { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; padding: 12px; background: #e8f0ec; border-radius: 7px; }
+.repair-description { white-space: pre-wrap; line-height: 1.5; margin: 0 0 16px; }
+.repair-picker { display: grid; gap: 6px; }
+.repair-picker .button { white-space: normal; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.repair-picker .button:disabled { opacity: .6; }
+@media (max-width: 680px) {
+  .properties .maintenance-grid, .properties .card-grid { grid-template-columns: minmax(0, 1fr); }
+  .properties .filters > * { flex-basis: 135px; }
+}

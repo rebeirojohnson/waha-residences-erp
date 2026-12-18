@@ -10,7 +10,9 @@ from maintenance.models import MaintenanceRequest
 
 from .models import Building, Room
 from .permissions import IsOwner
-from .serializers import BuildingSerializer, ManagerSummarySerializer, RoomSerializer
+from .serializers import (
+    AssignmentSerializer, BuildingSerializer, ManagerSummarySerializer, RoomSerializer, filter_id,
+)
 from .services import reassign_building
 
 
@@ -22,13 +24,14 @@ def scoped_buildings(user):
 
 
 class BuildingViewSet(viewsets.ReadOnlyModelViewSet):
+    lookup_value_regex = r"[0-9]{1,19}"
     serializer_class = BuildingSerializer
 
     def get_queryset(self):
         queryset = scoped_buildings(self.request.user)
         search = self.request.query_params.get("search", "").strip()
         status_value = self.request.query_params.get("status", "").strip()
-        manager_id = self.request.query_params.get("manager", "").strip()
+        manager_id = filter_id(self.request.query_params, "manager")
 
         if search:
             queryset = queryset.filter(
@@ -41,19 +44,17 @@ class BuildingViewSet(viewsets.ReadOnlyModelViewSet):
                 raise ValidationError({"status": "Use active or shutdown."})
             queryset = queryset.filter(operational_status=status_value)
         if manager_id:
-            if self.request.user.role != User.Role.OWNER:
-                return queryset.none()
             queryset = queryset.filter(manager_id=manager_id)
         return queryset.order_by("code", "id")
 
     @action(detail=True, methods=("patch",), permission_classes=(IsOwner,))
     def assignment(self, request, pk=None):
-        manager_id = request.data.get("managerId")
-        if not manager_id:
-            raise ValidationError({"managerId": "This field is required."})
+        form = AssignmentSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
         building = reassign_building(
             building_id=pk,
-            manager_id=manager_id,
+            manager_id=form.validated_data["managerId"],
+            previous_manager_id=form.validated_data.get("previousManagerId"),
             actor=request.user,
             request=request,
         )
@@ -61,6 +62,7 @@ class BuildingViewSet(viewsets.ReadOnlyModelViewSet):
 
 
 class RoomViewSet(viewsets.ReadOnlyModelViewSet):
+    lookup_value_regex = r"[0-9]{1,19}"
     serializer_class = RoomSerializer
 
     def get_queryset(self):
@@ -73,7 +75,10 @@ class RoomViewSet(viewsets.ReadOnlyModelViewSet):
                 MaintenanceRequest.Status.IN_PROGRESS,
             ],
         )
-        queryset = Room.objects.select_related("building", "building__manager").annotate(
+        queryset = Room.objects.filter(building__deleted_at__isnull=True).select_related("building").only(
+            "id", "floor", "number", "created_at", "updated_at", "building__code",
+            "building__operational_status",
+        ).annotate(
             has_blocking_maintenance=Exists(blocking_requests),
             has_active_agreement=Exists(
                 live_agreements.filter(status=Agreement.Status.ACTIVE)
@@ -85,7 +90,7 @@ class RoomViewSet(viewsets.ReadOnlyModelViewSet):
         if self.request.user.role != User.Role.OWNER:
             queryset = queryset.filter(building__manager=self.request.user)
 
-        building_id = self.request.query_params.get("building", "").strip()
+        building_id = filter_id(self.request.query_params, "building")
         floor = self.request.query_params.get("floor", "").strip()
         search = self.request.query_params.get("search", "").strip()
         status_value = self.request.query_params.get("status", "").strip()
@@ -93,9 +98,12 @@ class RoomViewSet(viewsets.ReadOnlyModelViewSet):
             queryset = queryset.filter(building_id=building_id)
         if floor:
             try:
-                queryset = queryset.filter(floor=int(floor))
+                floor = int(floor)
             except ValueError as error:
                 raise ValidationError({"floor": "Enter a whole number."}) from error
+            if not -10 <= floor <= 200:
+                raise ValidationError({"floor": "Use a floor between -10 and 200."})
+            queryset = queryset.filter(floor=floor)
         if search:
             queryset = queryset.filter(number__icontains=search)
         if status_value == "occupied":

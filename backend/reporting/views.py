@@ -33,9 +33,9 @@ def parse_month(value):
         raise ValidationError({"month": "Use YYYY-MM."})
     try:
         start = date(int(value[:4]), int(value[5:]), 1)
+        end = date(start.year + (start.month == 12), start.month % 12 + 1, 1)
     except ValueError:
         raise ValidationError({"month": "Use YYYY-MM."})
-    end = date(start.year + (start.month == 12), start.month % 12 + 1, 1)
     return start, end
 
 
@@ -50,6 +50,8 @@ def requested_buildings(request, allow_filter=True):
     queryset = scoped_buildings(request.user)
     building_id = request.query_params.get("building", "").strip()
     if allow_filter and building_id:
+        if not re.fullmatch(r'[1-9][0-9]{0,17}', building_id):
+            raise ValidationError({'building': 'Choose a valid building.'})
         return queryset.filter(pk=get_object_or_404(queryset, pk=building_id).pk)
     return queryset
 
@@ -258,7 +260,15 @@ class BuildingsReportView(APIView):
                     **metrics[building.id],
                 }
             )
-        return Response({"month": month, "buildings": rows})
+        groups = {}
+        for building in buildings:
+            groups.setdefault(building.manager_id, {})[building.id] = metrics[building.id]
+        managers = [
+            {"id": manager_id, "buildingCount": len(group), **portfolio_metrics(group)}
+            for manager_id, group in groups.items()
+        ]
+        return Response({"month": month, "buildings": rows, "managers": managers,
+                         "totals": portfolio_metrics(metrics)})
 
 
 def alert_section(queryset, serializer, link):

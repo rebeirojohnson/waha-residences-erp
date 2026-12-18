@@ -4,22 +4,24 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from accounts.audit import write_audit_log
 from accounts.models import AuditLog, User
+from rentals.exceptions import Conflict
 
 from .models import Building
 
 
 @transaction.atomic
-def reassign_building(*, building_id, manager_id, actor, request):
+def reassign_building(*, building_id, manager_id, actor, request, previous_manager_id=None):
     if actor.role != User.Role.OWNER or not actor.is_active or actor.deleted_at is not None:
         raise PermissionDenied("Only an active owner can reassign buildings.")
 
     building = get_object_or_404(
-        Building.all_objects.select_for_update().select_related("manager"),
+        Building.objects.select_for_update(),
         pk=building_id,
-        deleted_at__isnull=True,
     )
+    if previous_manager_id is not None and building.manager_id != previous_manager_id:
+        raise Conflict("The assignment changed. Refresh and confirm the current manager.")
     manager = get_object_or_404(
-        User.objects,
+        User.objects.select_for_update(),
         pk=manager_id,
         role=User.Role.MANAGER,
         is_active=True,

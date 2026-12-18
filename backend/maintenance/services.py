@@ -43,7 +43,7 @@ def maintenance_snapshot(maintenance_request):
 def locked_managed_room(*, room_id, actor):
     ensure_manager(actor)
     room_lookup = get_object_or_404(
-        Room.objects.select_related("building"),
+        Room.objects.only("building_id"),
         pk=room_id,
         building__manager=actor,
     )
@@ -54,7 +54,10 @@ def locked_managed_room(*, room_id, actor):
     )
     if building.operational_status != Building.OperationalStatus.ACTIVE:
         raise ValidationError({"building": "This building is shut down."})
-    return Room.objects.select_for_update().select_related("building").get(pk=room_lookup.pk)
+    return get_object_or_404(
+        Room.objects.select_for_update().select_related("building"),
+        pk=room_lookup.pk, building=building,
+    )
 
 
 @transaction.atomic
@@ -110,18 +113,15 @@ def create_maintenance_request(*, data, actor, request):
 def locked_scoped_request(*, request_id, actor):
     ensure_manager(actor)
     request_lookup = get_object_or_404(
-        MaintenanceRequest.objects.select_related("room__building"),
+        MaintenanceRequest.objects.only("room_id"),
         pk=request_id,
         room__building__manager=actor,
     )
-    Building.objects.select_for_update().get(
-        pk=request_lookup.room.building_id,
-        manager=actor,
+    room = locked_managed_room(room_id=request_lookup.room_id, actor=actor)
+    return get_object_or_404(
+        MaintenanceRequest.objects.select_for_update().select_related("room__building"),
+        pk=request_lookup.pk, room=room,
     )
-    Room.objects.select_for_update().get(pk=request_lookup.room_id)
-    return MaintenanceRequest.objects.select_for_update().select_related(
-        "room__building"
-    ).get(pk=request_lookup.pk)
 
 
 @transaction.atomic
@@ -160,23 +160,23 @@ def complete_maintenance_request(*, request_id, actual_cost, actor, request):
         return maintenance_request, False
 
     before = maintenance_snapshot(maintenance_request)
+    now = timezone.now()
     if actual_cost > 0:
         category = get_object_or_404(
             ExpenseCategory.objects.select_for_update(),
             code="MAINTENANCE",
             is_active=True,
         )
+        summary = f"Maintenance {maintenance_request.request_reference}: {maintenance_request.description}"
+        limit = Expense._meta.get_field("description").max_length
         expense, expense_created = Expense.objects.get_or_create(
             maintenance_request=maintenance_request,
             defaults={
                 "building": maintenance_request.room.building,
                 "category": category,
-                "expense_date": timezone.localdate(),
+                "expense_date": timezone.localdate(now),
                 "amount": actual_cost,
-                "description": (
-                    f"Maintenance {maintenance_request.request_reference}: "
-                    f"{maintenance_request.description}"
-                ),
+                "description": summary if len(summary) <= limit else summary[:limit - 3] + "...",
                 "recorded_by_manager": actor,
                 "created_by": actor,
                 "updated_by": actor,
@@ -199,7 +199,6 @@ def complete_maintenance_request(*, request_id, actual_cost, actor, request):
                 },
             )
 
-    now = timezone.now()
     maintenance_request.status = MaintenanceRequest.Status.COMPLETED
     maintenance_request.actual_cost = actual_cost
     maintenance_request.completed_at = now

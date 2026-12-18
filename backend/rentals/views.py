@@ -1,7 +1,7 @@
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q, Subquery, Value
 from django.shortcuts import get_object_or_404
-from rest_framework import mixins, status, viewsets
+from rest_framework import mixins, serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.response import Response
@@ -12,8 +12,11 @@ from accounts.models import AuditLog, User
 from .models import Agreement, Tenant, TenantBuildingAssignment
 from .serializers import (
     AgreementCreateSerializer,
+    AgreementListSerializer,
+    AgreementRenewalSerializer,
     AgreementSerializer,
     DateActionSerializer,
+    OnboardSerializer,
     RenewalActionSerializer,
     TenantAssignmentSerializer,
     TenantSerializer,
@@ -26,19 +29,19 @@ from .services import (
     create_agreement,
     ensure_manager,
     exit_tenant_assignment,
+    locked_managed_building,
+    onboard,
+    register_tenant,
     renew_agreement,
+    scoped_tenants,
     tenant_snapshot,
 )
 
 
-def scoped_tenants(user):
-    queryset = Tenant.objects.all()
-    if user.role == User.Role.OWNER:
-        return queryset
-    return queryset.filter(
-        Q(building_assignments__building__manager=user)
-        | Q(created_by=user, building_assignments__isnull=True)
-    ).distinct()
+def filter_id(request, key):
+    value = request.query_params.get(key, '').strip()
+    if value:
+        return serializers.IntegerField(min_value=1, max_value=2**63 - 1).run_validation(value)
 
 
 def scoped_assignments(user):
@@ -57,18 +60,29 @@ def scoped_agreements(user):
         "checked_in_by_manager",
         "cancelled_by_manager",
         "checked_out_by_manager",
-    ).prefetch_related("renewals")
+    )
     if user.role == User.Role.OWNER:
         return queryset
     return queryset.filter(room__building__manager=user)
 
 
 class TenantViewSet(viewsets.ModelViewSet):
+    lookup_value_regex = r"[0-9]+"
     serializer_class = TenantSerializer
     http_method_names = ("get", "post", "patch", "head", "options")
 
     def get_queryset(self):
-        queryset = scoped_tenants(self.request.user)
+        user = self.request.user
+        history = scoped_assignments(user).filter(tenant_id=OuterRef('pk'))
+        current = history.filter(ended_at__isnull=True)
+        any_history = TenantBuildingAssignment.all_objects.filter(tenant_id=OuterRef('pk'))
+        queryset = scoped_tenants(user).annotate(
+            current_building=Subquery(current.values('building_id')[:1]),
+            can_edit=(Exists(current) | ~Exists(any_history)) if user.role == User.Role.MANAGER else Value(False),
+        )
+        building_id = filter_id(self.request, 'building')
+        if building_id:
+            queryset = queryset.filter(Exists(history.filter(building_id=building_id)))
         search = self.request.query_params.get("search", "").strip()
         if search:
             queryset = queryset.filter(
@@ -84,30 +98,23 @@ class TenantViewSet(viewsets.ModelViewSet):
         ensure_manager(request.user)
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        with transaction.atomic():
-            tenant = serializer.save(created_by=request.user, updated_by=request.user)
-            write_audit_log(
-                request=request,
-                actor=request.user,
-                action=AuditLog.Action.CREATE,
-                table_name=Tenant._meta.db_table,
-                record_id=tenant.id,
-                after=tenant_snapshot(tenant),
-            )
+        tenant = register_tenant(data=serializer.validated_data, actor=request.user, request=request)
         return Response(self.get_serializer(tenant).data, status=status.HTTP_201_CREATED)
 
     def partial_update(self, request, *args, **kwargs):
         ensure_manager(request.user)
         with transaction.atomic():
+            current = TenantBuildingAssignment.objects.filter(
+                tenant_id=kwargs["pk"], building__manager=request.user, ended_at__isnull=True,
+            )
+            building_id = current.values_list("building_id", flat=True).first()
+            if building_id:
+                locked_managed_building(building_id=building_id, actor=request.user, require_active=False)
             tenant = get_object_or_404(
-                Tenant.objects.select_for_update(),
+                scoped_tenants(request.user).select_for_update(),
                 pk=kwargs["pk"],
             )
-            may_update = TenantBuildingAssignment.objects.filter(
-                tenant=tenant,
-                building__manager=request.user,
-                ended_at__isnull=True,
-            ).exists()
+            may_update = building_id and current.filter(building_id=building_id).exists()
             has_assignments = TenantBuildingAssignment.all_objects.filter(tenant=tenant).exists()
             if not may_update and not (tenant.created_by_id == request.user.id and not has_assignments):
                 raise NotFound()
@@ -129,9 +136,8 @@ class TenantViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=("post",))
     def assign(self, request, pk=None):
-        building_id = request.data.get("buildingId")
-        if not building_id:
-            raise ValidationError({"buildingId": "This field is required."})
+        ensure_manager(request.user)
+        building_id = serializers.IntegerField(min_value=1).run_validation(request.data.get('buildingId'))
         assignment = assign_tenant_to_building(
             tenant_id=pk,
             building_id=building_id,
@@ -149,12 +155,13 @@ class TenantAssignmentViewSet(
     mixins.RetrieveModelMixin,
     viewsets.GenericViewSet,
 ):
+    lookup_value_regex = r"[0-9]+"
     serializer_class = TenantAssignmentSerializer
 
     def get_queryset(self):
         queryset = scoped_assignments(self.request.user)
-        tenant_id = self.request.query_params.get("tenant", "").strip()
-        building_id = self.request.query_params.get("building", "").strip()
+        tenant_id = filter_id(self.request, 'tenant')
+        building_id = filter_id(self.request, 'building')
         current = self.request.query_params.get("current", "").strip().lower()
         if tenant_id:
             queryset = queryset.filter(tenant_id=tenant_id)
@@ -177,13 +184,17 @@ class TenantAssignmentViewSet(
 
 
 class AgreementViewSet(viewsets.ReadOnlyModelViewSet):
+    lookup_value_regex = r"[0-9]+"
     serializer_class = AgreementSerializer
+
+    def get_serializer_class(self):
+        return AgreementListSerializer if self.action == "list" else AgreementSerializer
 
     def get_queryset(self):
         queryset = scoped_agreements(self.request.user)
-        building_id = self.request.query_params.get("building", "").strip()
-        room_id = self.request.query_params.get("room", "").strip()
-        tenant_id = self.request.query_params.get("tenant", "").strip()
+        building_id = filter_id(self.request, 'building')
+        room_id = filter_id(self.request, 'room')
+        tenant_id = filter_id(self.request, 'tenant')
         status_value = self.request.query_params.get("status", "").strip()
         ending_before = self.request.query_params.get("ending_before", "").strip()
         if building_id:
@@ -197,8 +208,22 @@ class AgreementViewSet(viewsets.ReadOnlyModelViewSet):
                 raise ValidationError({"status": "Invalid agreement status."})
             queryset = queryset.filter(status=status_value)
         if ending_before:
-            queryset = queryset.filter(end_date__lte=ending_before)
+            queryset = queryset.filter(end_date__lte=serializers.DateField().run_validation(ending_before))
         return queryset.order_by("-start_date", "-id")
+
+    @action(detail=False, methods=('post',))
+    def onboard(self, request):
+        ensure_manager(request.user)
+        serializer = OnboardSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        agreement = onboard(data=serializer.validated_data, actor=request.user, request=request)
+        return Response(self.get_serializer(agreement).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=('get',))
+    def renewals(self, request, pk=None):
+        agreement = get_object_or_404(scoped_agreements(request.user), pk=pk)
+        page = self.paginate_queryset(agreement.renewals.all())
+        return self.get_paginated_response(AgreementRenewalSerializer(page, many=True).data)
 
     def create(self, request, *args, **kwargs):
         input_serializer = AgreementCreateSerializer(data=request.data)

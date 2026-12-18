@@ -6,11 +6,16 @@ from .models import Agreement, AgreementRenewal, Tenant, TenantBuildingAssignmen
 
 
 class TenantSerializer(serializers.ModelSerializer):
+    current_building = serializers.IntegerField(read_only=True)
+    can_edit = serializers.BooleanField(read_only=True)
+
     class Meta:
         model = Tenant
         fields = (
             "id",
             "tenant_reference",
+            "current_building",
+            "can_edit",
             "first_name",
             "last_name",
             "email",
@@ -106,8 +111,14 @@ class AgreementSerializer(serializers.ModelSerializer):
         )
 
 
-class AgreementCreateSerializer(serializers.Serializer):
-    tenant_assignment_id = serializers.IntegerField(min_value=1)
+class AgreementListSerializer(AgreementSerializer):
+    renewals = None
+
+    class Meta(AgreementSerializer.Meta):
+        fields = tuple(field for field in AgreementSerializer.Meta.fields if field != "renewals")
+
+
+class AgreementTermsSerializer(serializers.Serializer):
     room_id = serializers.IntegerField(min_value=1)
     start_date = serializers.DateField()
     end_date = serializers.DateField()
@@ -133,6 +144,20 @@ class AgreementCreateSerializer(serializers.Serializer):
                 {"actual_start_date": "A reservation cannot have an actual start date."}
             )
         return attrs
+
+
+class AgreementCreateSerializer(AgreementTermsSerializer):
+    tenant_assignment_id = serializers.IntegerField(min_value=1)
+
+
+class OnboardSerializer(AgreementTermsSerializer):
+    tenant = TenantSerializer(required=False)
+    tenant_id = serializers.IntegerField(min_value=1, required=False)
+
+    def validate(self, attrs):
+        if ("tenant" in attrs) == ("tenant_id" in attrs):
+            raise serializers.ValidationError("Provide either a new tenant or an existing tenant ID.")
+        return super().validate(attrs)
 
 
 class DateActionSerializer(serializers.Serializer):

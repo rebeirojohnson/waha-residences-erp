@@ -5,6 +5,23 @@ from accounts.models import User
 from .models import Building, Room
 
 
+MAX_ID = 2**63 - 1
+
+
+def filter_id(params, key):
+    raw = params.get(key, "").strip()
+    if not raw:
+        return None
+    if not raw.isascii() or not raw.isdecimal() or len(raw) > 19 or not 0 < int(raw) <= MAX_ID:
+        raise serializers.ValidationError({key: "Enter a positive integer ID."})
+    return int(raw)
+
+
+class AssignmentSerializer(serializers.Serializer):
+    managerId = serializers.IntegerField(min_value=1, max_value=MAX_ID)
+    previousManagerId = serializers.IntegerField(min_value=1, max_value=MAX_ID, required=False)
+
+
 class ManagerSummarySerializer(serializers.ModelSerializer):
     full_name = serializers.SerializerMethodField()
 
@@ -37,6 +54,7 @@ class BuildingSerializer(serializers.ModelSerializer):
 
 class RoomSerializer(serializers.ModelSerializer):
     building_code = serializers.CharField(source="building.code", read_only=True)
+    building_status = serializers.CharField(source="building.operational_status", read_only=True)
     status = serializers.SerializerMethodField()
 
     class Meta:
@@ -45,6 +63,7 @@ class RoomSerializer(serializers.ModelSerializer):
             "id",
             "building",
             "building_code",
+            "building_status",
             "floor",
             "number",
             "status",

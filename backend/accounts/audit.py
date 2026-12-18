@@ -1,3 +1,4 @@
+from ipaddress import ip_address
 from uuid import UUID
 
 from .models import AuditLog
@@ -11,8 +12,12 @@ def request_metadata(request):
         request_id = None
 
     forwarded_for = request.headers.get("X-Forwarded-For", "")
-    ip_address = forwarded_for.split(",", 1)[0].strip() or request.META.get("REMOTE_ADDR")
-    return {"request_id": request_id, "ip_address": ip_address}
+    remote = request.META.get('REMOTE_ADDR')
+    try:
+        address = str(ip_address(forwarded_for.split(',')[0].strip() or remote))
+    except ValueError:
+        address = None
+    return {"request_id": request_id, "ip_address": address}
 
 
 def write_audit_log(*, request, actor, action, table_name, record_id=None, before=None, after=None):

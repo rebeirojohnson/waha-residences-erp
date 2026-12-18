@@ -36,7 +36,9 @@ def login_view(request):
     except (json.JSONDecodeError, UnicodeDecodeError):
         return JsonResponse({"detail": "Invalid JSON body."}, status=400)
 
-    username = str(payload.get("username", "")).strip()
+    if not isinstance(payload, dict) or not all(isinstance(payload.get(key), str) for key in ('username','password')):
+        return JsonResponse({'detail': 'Username and password must be text.'}, status=400)
+    username = payload['username'].strip()
     password = payload.get("password", "")
     if not username or not password:
         return JsonResponse({"detail": "Username and password are required."}, status=400)

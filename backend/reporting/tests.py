@@ -193,6 +193,9 @@ class ReportingApiTests(TestCase):
         response = self.client.get("/api/reporting/buildings/")
         self.assertEqual(response.status_code, 200)
         rows = response.json()["buildings"]
+        self.assertEqual(response.json()['totals']['currentOutstanding'], '600.00')
+        self.assertEqual(len(response.json()['managers']), 2)
+        self.assertEqual(sum(item['totalRooms'] for item in response.json()['managers']), 6)
         self.assertEqual({row["id"] for row in rows}, {self.building_one.id, self.building_two.id})
 
         integer_fields = (
@@ -241,6 +244,8 @@ class ReportingApiTests(TestCase):
 
     def test_invalid_month_is_rejected(self):
         self.login(self.owner)
+        self.assertEqual(self.client.get('/api/reporting/dashboard/?building=abc').status_code, 400)
+        self.assertEqual(self.client.get('/api/reporting/dashboard/?month=9999-12').status_code, 400)
         response = self.client.get("/api/reporting/dashboard/?month=2026-1")
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json()["month"], "Use YYYY-MM.")

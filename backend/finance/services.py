@@ -1,6 +1,7 @@
 import calendar
 from datetime import date
 from decimal import Decimal
+from hashlib import sha256
 
 from django.db import IntegrityError, transaction
 from django.db.models import Sum
@@ -15,6 +16,14 @@ from rentals.exceptions import Conflict
 from rentals.models import Agreement
 
 from .models import DepositTransaction, Expense, ExpenseCategory, Payment, RentCharge
+from .serializers import RecordId
+
+
+def validated_id(value, field):
+    try:
+        return RecordId().run_validation(value)
+    except ValidationError as exc:
+        raise ValidationError({field: exc.detail}) from exc
 
 
 def ensure_manager(actor):
@@ -27,6 +36,8 @@ def monthly_due_dates(anchor_date, end_date):
     while True:
         month_index = anchor_date.month - 1 + month_offset
         year = anchor_date.year + month_index // 12
+        if year > end_date.year:
+            break
         month = month_index % 12 + 1
         day = min(anchor_date.day, calendar.monthrange(year, month)[1])
         due_date = date(year, month, day)
@@ -132,7 +143,7 @@ def record_payment(*, charge_id, data, actor, request):
     ensure_manager(actor)
     charge_lookup = get_object_or_404(
         RentCharge.objects.select_related("agreement__room__building"),
-        pk=charge_id,
+        pk=validated_id(charge_id, "charge"),
         agreement__room__building__manager=actor,
     )
     locked_financial_building(
@@ -147,6 +158,8 @@ def record_payment(*, charge_id, data, actor, request):
     if existing:
         same_request = (
             existing.rent_charge_id == charge.id
+            and existing.received_by_manager_id == actor.id
+            and (existing.notes or "") == (data.get("notes") or "")
             and existing.amount == data["amount"]
             and existing.payment_date == data["payment_date"]
             and existing.payment_method == data["payment_method"]
@@ -155,6 +168,10 @@ def record_payment(*, charge_id, data, actor, request):
             raise Conflict("This request key was already used for a different payment.")
         return existing, False
 
+    if data["amount"] <= 0:
+        raise ValidationError({"amount": "Enter a positive amount."})
+    if charge.due_date > timezone.localdate():
+        raise ValidationError({"charge": "This rent charge is not due yet."})
     paid = Payment.objects.filter(rent_charge=charge).aggregate(total=Sum("amount"))["total"]
     remaining = charge.amount - (paid or Decimal("0"))
     if data["amount"] > remaining:
@@ -195,12 +212,26 @@ def record_payment(*, charge_id, data, actor, request):
     return payment, True
 
 
+def deposit_balances(agreement):
+    totals = DepositTransaction.objects.filter(agreement=agreement).values(
+        "transaction_type"
+    ).annotate(total=Sum("amount"))
+    amounts = {row["transaction_type"]: row["total"] for row in totals}
+    collected = amounts.get(DepositTransaction.Type.COLLECTED, Decimal("0"))
+    refunded = amounts.get(DepositTransaction.Type.REFUNDED, Decimal("0"))
+    withheld = amounts.get(DepositTransaction.Type.WITHHELD, Decimal("0"))
+    return {
+        "collected": collected, "refunded": refunded, "withheld": withheld,
+        "held": collected - refunded - withheld, "uncollected": agreement.deposit - collected,
+    }
+
+
 @transaction.atomic
 def record_deposit_transaction(*, agreement_id, data, actor, request):
     ensure_manager(actor)
     agreement_lookup = get_object_or_404(
         Agreement.objects.select_related("room__building"),
-        pk=agreement_id,
+        pk=validated_id(agreement_id, "agreement"),
         room__building__manager=actor,
     )
     locked_financial_building(
@@ -213,6 +244,9 @@ def record_deposit_transaction(*, agreement_id, data, actor, request):
     if existing:
         same_request = (
             existing.agreement_id == agreement.id
+            and existing.processed_by_manager_id == actor.id
+            and existing.payment_method == data.get("payment_method")
+            and (existing.notes or "") == (data.get("notes") or "")
             and existing.transaction_type == data["transaction_type"]
             and existing.amount == data["amount"]
             and existing.transaction_date == data["transaction_date"]
@@ -221,18 +255,13 @@ def record_deposit_transaction(*, agreement_id, data, actor, request):
             raise Conflict("This request key was already used for another transaction.")
         return existing, False
 
-    totals = DepositTransaction.objects.filter(agreement=agreement).values(
-        "transaction_type"
-    ).annotate(total=Sum("amount"))
-    amounts = {row["transaction_type"]: row["total"] for row in totals}
-    collected = amounts.get(DepositTransaction.Type.COLLECTED, Decimal("0"))
-    refunded = amounts.get(DepositTransaction.Type.REFUNDED, Decimal("0"))
-    withheld = amounts.get(DepositTransaction.Type.WITHHELD, Decimal("0"))
-    held = collected - refunded - withheld
-
+    balances = deposit_balances(agreement)
+    held = balances["held"]
     transaction_type = data["transaction_type"]
     if transaction_type == DepositTransaction.Type.COLLECTED:
-        if collected + data["amount"] > agreement.deposit:
+        if agreement.status == Agreement.Status.CANCELLED:
+            raise Conflict("Cannot collect a deposit on a cancelled agreement.")
+        if data["amount"] > balances["uncollected"]:
             raise ValidationError(
                 {"amount": f"Collection cannot exceed agreed deposit {agreement.deposit:.2f}."}
             )
@@ -282,6 +311,18 @@ def record_expense(*, data, actor, request):
         actor=actor,
         require_active=True,
     )
+    # Reuse the unique reference as a durable retry key for manual entries.
+    reference = {}
+    if key := data.get("request_key"):
+        digest = sha256(f"{actor.pk}:{key}".encode()).hexdigest()
+        reference["expense_reference"] = f"EXP-{digest[:20].upper()}"
+        existing = Expense.objects.filter(recorded_by_manager=actor, **reference).first()
+        if existing:
+            if any(getattr(existing, name) != data[name] for name in (
+                "building_id", "category_id", "expense_date", "amount", "description"
+            )):
+                raise Conflict("This request key was already used for another expense.")
+            return existing, False
     category = get_object_or_404(
         ExpenseCategory.objects.select_for_update(),
         pk=data["category_id"],
@@ -290,16 +331,22 @@ def record_expense(*, data, actor, request):
     if data["expense_date"] > timezone.localdate():
         raise ValidationError({"expense_date": "Expense date cannot be in the future."})
 
-    expense = Expense.objects.create(
-        building=building,
-        category=category,
-        expense_date=data["expense_date"],
-        amount=data["amount"],
-        description=data["description"],
-        recorded_by_manager=actor,
-        created_by=actor,
-        updated_by=actor,
-    )
+    try:
+        expense = Expense.objects.create(
+            **reference,
+            building=building,
+            category=category,
+            expense_date=data["expense_date"],
+            amount=data["amount"],
+            description=data["description"],
+            recorded_by_manager=actor,
+            created_by=actor,
+            updated_by=actor,
+        )
+    except IntegrityError as error:
+        if not reference:
+            raise
+        raise Conflict("An expense with this request key already exists.") from error
     write_audit_log(
         request=request,
         actor=actor,
@@ -315,4 +362,4 @@ def record_expense(*, data, actor, request):
             "recordedByManagerId": actor.id,
         },
     )
-    return expense
+    return expense, True

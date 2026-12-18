@@ -2,6 +2,8 @@ from decimal import Decimal
 
 from rest_framework import serializers
 
+from properties.serializers import MAX_ID
+
 from .models import MaintenanceRequest
 
 
@@ -36,14 +38,22 @@ class MaintenanceRequestSerializer(serializers.ModelSerializer):
         )
 
     def get_expense_id(self, obj):
-        try:
-            return obj.expense.id
-        except MaintenanceRequest.expense.RelatedObjectDoesNotExist:
-            return None
+        expense = getattr(obj, "expense", None)
+        if expense and expense.deleted_at is None and expense.building_id == obj.room.building_id:
+            return expense.pk
+        return None
 
 
-class MaintenanceCreateSerializer(serializers.Serializer):
-    room_id = serializers.IntegerField(min_value=1)
+class MaintenanceInputSerializer(serializers.Serializer):
+    def validate(self, attrs):
+        unknown = self.initial_data.keys() - self.fields.keys()
+        if unknown:
+            raise serializers.ValidationError({key: "Unexpected field." for key in unknown})
+        return attrs
+
+
+class MaintenanceCreateSerializer(MaintenanceInputSerializer):
+    room_id = serializers.IntegerField(min_value=1, max_value=MAX_ID)
     description = serializers.CharField(max_length=1000)
     priority = serializers.ChoiceField(choices=MaintenanceRequest.Priority.choices)
     assignee = serializers.CharField(
@@ -62,7 +72,7 @@ class MaintenanceCreateSerializer(serializers.Serializer):
     )
 
 
-class MaintenanceCompleteSerializer(serializers.Serializer):
+class MaintenanceCompleteSerializer(MaintenanceInputSerializer):
     actual_cost = serializers.DecimalField(
         max_digits=12,
         decimal_places=2,

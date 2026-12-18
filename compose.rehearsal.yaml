@@ -1,0 +1,40 @@
+name: waha-rehearsal
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_PASSWORD: rehearsal-only
+    healthcheck:
+      test: [CMD, pg_isready, -U, postgres]
+      interval: 2s
+      retries: 15
+    volumes:
+      - rehearsal:/var/lib/postgresql/data
+  api:
+    build: ./backend
+    environment:
+      DJANGO_SECRET_KEY: isolated-rehearsal-not-a-production-secret
+      POSTGRES_HOST: db
+      POSTGRES_DB: postgres
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: rehearsal-only
+      DEMO_OWNER_PASSWORD: rehearsal-owner-only
+      DEMO_MANAGER_PASSWORD: rehearsal-manager-only
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      default:
+        aliases: [waha-erp-api]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health/')"]
+      interval: 3s
+      retries: 15
+  web:
+    build: ./frontend
+    ports: ['127.0.0.1:18080:80']
+    depends_on:
+      api:
+        condition: service_healthy
+volumes:
+  rehearsal:

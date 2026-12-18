@@ -1,0 +1,34 @@
+.rentals .filters, .rental-actions, .rental-list article, .rental-steps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.rentals .filters > a { min-width: auto; background: transparent; }
+.rental-list { background: var(--paper); border: 1px solid var(--line); border-radius: 10px; }
+.rental-list article { padding: 18px; font-size: .9rem; justify-content: space-between; overflow-wrap: anywhere; }
+.rental-list article + article { border-top: 1px solid var(--line); }
+.rental-list article > div:not(.rental-actions) { flex: 1 1 155px; }
+.rental-list small { display: block; color: var(--muted); margin: 5px 0; }
+.rental-list .rental-actions { max-width: 310px; }
+.rental-actions, .rental-picker { margin-block: 10px; }
+.rental-actions button, .rental-picker article button, .rentals .filters button {
+  border: 1px solid var(--line); background: var(--paper); color: var(--green);
+  font-weight: 600; padding: 8px 11px; border-radius: 7px;
+}
+.rental-actions button[aria-pressed=true], .rental-actions button:enabled:hover, .rental-picker article button:hover { background: var(--mint); }
+.rental-detail { padding: 22px; display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.rental-detail > p, .rental-detail .panel-title { margin: 0; }
+.rental-detail > a { justify-self: start; }
+.rental-detail > .form-grid { padding: 0; }
+.rental-picker .field { margin-bottom: 12px; }
+.rental-alert { color: var(--red); }
+.rental-steps { padding: 0; list-style: none; margin: 0; font-size: .88rem; }
+.rental-steps li { flex: 1 1 95px; color: var(--muted); border-top: 3px solid var(--line); padding-top: 8px; }
+.rental-steps [aria-current] { border-color: var(--green); color: var(--green); font-weight: 700; }
+@media (max-width: 560px) {
+  .rental-detail, .rental-list article { padding: 14px; }
+  .rentals .filters > * { flex: 1 1 100%; }
+  .rental-list article > div:not(.rental-actions) { flex-basis: 100%; }
+  .rental-steps li { flex-basis: 40%; }
+}
