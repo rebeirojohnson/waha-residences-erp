@@ -1,0 +1,37 @@
+name: Build and deploy API
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+
+      - name: Configure SSH
+        env:
+          HOST: ${{ secrets.HOST }}
+          SSHKEY: ${{ secrets.SSHKEY }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSHKEY" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          ssh-keyscan -p "$PORT" -H "$HOST" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Deploy to VPS
+        env:
+          HOST: ${{ secrets.HOST }}
+          USERNAME: ${{ secrets.USERNAME }}
+        run: |
+          ssh "$USERNAME@$HOST" \
+            'cd waha-residences-erp && git pull --ff-only && docker compose up -d --build'
