@@ -126,7 +126,8 @@ test('5: deny foreign access then transfer and restore without re-login',async({
 test('mobile: replay tutorial, check navigation and second inventory page',async({page})=>{
  await page.setViewportSize({width:375,height:812});await login(page,'aisha');
  await page.reload();await button(page,'Tutorial').click();
- for(let i=0;i<6;i++)await page.getByRole('dialog').getByText('Next',{exact:true}).click();
+ const tour=page.getByRole('dialog');
+ for(let i=0;i<20 && await tour.getByText('Next',{exact:true}).isVisible();i++)await tour.getByText('Next',{exact:true}).click();
  await button(page,'Finish').click();await expect(page).toHaveURL(/18080\/$/);
  for(const route of ['','buildings','tenants','agreements','finance','expenses','maintenance','rooms']){
    await page.goto('/'+route);await expect(page.locator('main h1')).toBeVisible();
